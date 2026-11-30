@@ -2922,3 +2922,34 @@ fieldset .checkbox-label {
     break-inside: avoid;
   }
 }
+.print-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.print-card {
+  display: grid;
+  justify-items: center;
+  padding: 10px;
+  border: 1px solid var(--line);
+  break-inside: avoid;
+}
+.print-card .qr-image {
+  width: min(100%, 42mm);
+  height: auto;
+  margin: 0;
+}
+@media print {
+  .print-cards {
+    display: block;
+  }
+  .print-card {
+    display: inline-grid;
+    width: 47%;
+  }
+  body:has(.print-cards),
+  body:has(.print-cards) #root {
+    overflow: visible !important;
+  }
+}

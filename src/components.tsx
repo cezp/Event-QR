@@ -160,7 +160,7 @@ export function QR({ code }: { code: string }) {
   useEffect(() => {
     QRCode.toDataURL(code, {
       width: 320,
-      margin: 2,
+      margin: 4,
       errorCorrectionLevel: "M",
       color: { dark: "#143e35", light: "#ffffff" },
     }).then(setSrc);

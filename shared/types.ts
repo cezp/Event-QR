@@ -1,7 +1,7 @@
 export type Role = "admin" | "event_admin" | "crew";
 export type EventStatus = "draft" | "open" | "live" | "closed";
 export type InvitationStatus =
-  "invited" | "pending" | "approved" | "rejected" | "cancelled";
+  "unissued" | "invited" | "pending" | "approved" | "rejected" | "cancelled";
 export interface Staff {
   email: string;
   name: string;
@@ -18,7 +18,7 @@ export interface Event {
   startsAt: string;
   endsAt: string;
   status: EventStatus;
-  capacity: number;
+  capacity: number | null;
   createdAt: string;
   version: string;
 }
@@ -35,6 +35,7 @@ export interface Child {
   everCheckedIn?: boolean;
 }
 export interface Invitation {
+  printRef?: string;
   id: string;
   eventId: string;
   phone: string;
@@ -54,6 +55,7 @@ export interface Invitation {
   version: string;
 }
 export interface Audit {
+  invitationIds?: string[];
   id: string;
   invitationId?: string;
   at: string;
@@ -82,6 +84,7 @@ export const eventStatusLabels: Record<EventStatus, string> = {
   closed: "Zakończone",
 };
 export const invitationStatusLabels: Record<InvitationStatus, string> = {
+  unissued: "Do wydania",
   invited: "Link utworzony",
   pending: "Do weryfikacji",
   approved: "Zaakceptowane",

@@ -799,3 +799,72 @@ describe("Approval, QR, attendance and audit", () => {
     expect((await app.inject(d.path)).statusCode).toBe(200);
   });
 });
+
+it("prepares one batch on retry and permits only managers to issue a card", async () => {
+  const path = "/api/events/" + event.id;
+  const batch = { batchId: randomUUID(), count: 2 };
+  const create = (email?: string) =>
+    request("POST", path + "/print-batches", batch, email);
+  expect((await create("crew@example.test")).statusCode).toBe(403);
+  const cards = (await create("manager@example.test")).json();
+  expect(cards).toHaveLength(2);
+  expect((await create()).json()).toEqual(cards);
+  expect((await request("GET", path + "/invitations")).json()).toHaveLength(2);
+  const base = path + "/invitations/" + cards[0].id;
+  const before = (await request("GET", base)).json().invitation;
+  expect(before.status).toBe("unissued");
+  expect(before.maxChildren).toBe(0);
+  const input = {
+    version: before.version,
+    phone: parentData.phone,
+    maxChildren: 2,
+  };
+  expect(
+    (await request("POST", base + "/issue", input, "crew@example.test"))
+      .statusCode,
+  ).toBe(403);
+  expect((await request("POST", base + "/rotate-link", {})).statusCode).toBe(
+    409,
+  );
+  const issued = await request(
+    "POST",
+    base + "/issue",
+    input,
+    "manager@example.test",
+  );
+  expect(issued.statusCode).toBe(200);
+  expect((await request("POST", base + "/issue", input)).statusCode).toBe(409);
+  const pathPublic =
+    "/api/public/registration/" + issued.json().registrationPath.slice(3);
+  const current = (await request("GET", base)).json().invitation;
+  expect(
+    (
+      await request("POST", pathPublic, {
+        ...parentData,
+        version: current.version,
+      })
+    ).statusCode,
+  ).toBe(200);
+  const pending = (await request("GET", base)).json().invitation;
+  expect(
+    (
+      await request("POST", base + "/review", {
+        version: pending.version,
+        status: "approved",
+      })
+    ).statusCode,
+  ).toBe(200);
+  const profile = (await request("GET", base)).json().invitation;
+  expect(
+    (await request("POST", path + "/scan", { code: cards[0].code })).json().id,
+  ).toBe(profile.id);
+  expect(
+    (
+      await request("POST", base + "/attendance", {
+        childId: profile.children[0].id,
+        direction: "in",
+        version: profile.version,
+      })
+    ).statusCode,
+  ).toBe(200);
+});

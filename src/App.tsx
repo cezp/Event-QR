@@ -58,6 +58,7 @@ import {
   type Family,
 } from "./components";
 import { Brand, Landing, Privacy, RegistrationPage } from "./Public";
+import { PrintBatch, IssueForm } from "./PrintInvitations";
 
 type Page =
   | "dashboard"
@@ -72,7 +73,9 @@ const inside = (i: InvitationSummary) =>
 const fullName = (i: InvitationSummary) =>
   i.parents.length
     ? i.parents.map((p) => p.firstName + " " + p.lastName).join(" i ")
-    : "Oczekujemy na dane rodziny";
+    : i.printRef
+      ? "Zaproszenie " + i.printRef
+      : "Oczekujemy na dane rodziny";
 const initialFamily = (i: InvitationView): Family => ({
   parents: i.parents.length ? i.parents : [{ firstName: "", lastName: "" }],
   children: i.children.length
@@ -149,7 +152,9 @@ function Workspace({
     [online, setOnline] = useState(navigator.onLine),
     [menu, setMenu] = useState(false);
   const [profile, setProfile] = useState<Profile>(),
-    [modal, setModal] = useState<"invite" | "event" | "scan" | null>(null);
+    [modal, setModal] = useState<"invite" | "event" | "scan" | "batch" | null>(
+      null,
+    );
   const [suggest, setSuggest] = useState(false),
     [syncTime, setSyncTime] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -253,7 +258,9 @@ function Workspace({
               " " +
               i.phone +
               " " +
-              i.email,
+              i.email +
+              " " +
+              (i.printRef || ""),
           ).includes(q)),
     );
   }, [invitations, query, filter]);
@@ -475,13 +482,24 @@ function Workspace({
                   </button>
                 )}
                 {canManage && page === "invitations" && event && (
-                  <button
-                    className="button primary"
-                    onClick={() => setModal("invite")}
-                  >
-                    <Plus size={18} />
-                    Nowe zaproszenie
-                  </button>
+                  <div className="form-actions">
+                    {event.status !== "closed" && (
+                      <button
+                        className="button secondary"
+                        onClick={() => setModal("batch")}
+                      >
+                        <QrCode size={18} />
+                        Przygotuj kody QR
+                      </button>
+                    )}
+                    <button
+                      className="button primary"
+                      onClick={() => setModal("invite")}
+                    >
+                      <Plus size={18} />
+                      Nowe zaproszenie
+                    </button>
+                  </div>
                 )}
               </div>
               {!event ? (
@@ -858,6 +876,7 @@ function Workspace({
                         >
                           {[
                             ["all", "Wszystkie"],
+                            ["unissued", "Do wydania"],
                             ["pending", "Do weryfikacji"],
                             ["approved", "Zaakceptowane"],
                             ["inside", "Na miejscu"],
@@ -926,8 +945,12 @@ function Workspace({
                                           .join(", ") || "—"}
                                       </strong>
                                       <small>
-                                        {i.children.length} / {i.maxChildren}{" "}
-                                        miejsc
+                                        {i.status === "unissued"
+                                          ? "Do ustalenia przy odbiorze"
+                                          : i.children.length +
+                                            " / " +
+                                            i.maxChildren +
+                                            " miejsc"}
                                       </small>
                                     </td>
                                     <td>
@@ -1009,6 +1032,14 @@ function Workspace({
               ]);
             }}
             onOpen={openProfile}
+          />
+        </Modal>
+      )}
+      {modal === "batch" && event && (
+        <Modal title="Kody do wydania" close={closeModal}>
+          <PrintBatch
+            eventId={event.id}
+            onCreated={() => refresh().catch((e) => setError(e.message))}
           />
         </Modal>
       )}
@@ -1293,7 +1324,7 @@ function EventEditor({
     location: event?.location || "Świetlica wiejska w Dobrzykowicach",
     startsAt: event ? localDate(event.startsAt) : "",
     endsAt: event ? localDate(event.endsAt) : "",
-    capacity: event?.capacity || 120,
+    capacity: event ? (event.capacity ?? "") : 120,
     status: event?.status || "draft",
   });
   const [error, setError] = useState(""),
@@ -1306,7 +1337,7 @@ function EventEditor({
         location: event.location,
         startsAt: localDate(event.startsAt),
         endsAt: localDate(event.endsAt),
-        capacity: event.capacity,
+        capacity: event.capacity ?? "",
         status: event.status,
       });
   }, [event?.id, event?.version]);
@@ -1325,6 +1356,7 @@ function EventEditor({
             event ? "PUT" : "POST",
             {
               ...form,
+              capacity: form.capacity === "" ? null : Number(form.capacity),
               startsAt: new Date(form.startsAt).toISOString(),
               endsAt: new Date(form.endsAt).toISOString(),
               version: event?.version,
@@ -1396,11 +1428,11 @@ function EventEditor({
           Planowana liczba miejsc
           <input
             type="number"
-            required
+            placeholder="Do ustalenia"
             min={1}
             max={5000}
             value={form.capacity}
-            onChange={(e) => field("capacity", Number(e.target.value))}
+            onChange={(e) => field("capacity", e.target.value)}
           />
         </label>
         <label>
@@ -1485,7 +1517,7 @@ function InvitationProfile({
           <h2>
             {i.parents[0]?.lastName
               ? "Rodzina · " + i.parents[0].lastName
-              : i.phone}
+              : i.phone || i.printRef}
           </h2>
           <Badge status={i.status} />
         </div>
@@ -1524,6 +1556,12 @@ function InvitationProfile({
             Odśwież dane profilu
           </button>
         )}
+        {tab === "profile" &&
+          manage &&
+          event.status !== "closed" &&
+          ["unissued", "invited"].includes(i.status) && (
+            <IssueForm key={i.id} invitation={i} onChange={onChange} />
+          )}
         {tab === "history" ? (
           <div className="timeline">
             {profile.history.map((a) => (
@@ -1531,7 +1569,7 @@ function InvitationProfile({
             ))}
           </div>
         ) : tab === "qr" ? (
-          i.status === "approved" ? (
+          i.status === "approved" || (manage && !!i.printRef) ? (
             <div className="status-panel">
               <QR code={["SS1", event.id, i.id, i.qrToken].join(".")} />
               <h3>{event.name}</h3>
@@ -1624,6 +1662,7 @@ function InvitationProfile({
             <div className="section-label">
               <h3>Dzieci i obecność</h3>
               {event.status !== "closed" &&
+                i.status !== "unissued" &&
                 (manage ||
                   (i.status === "approved" && event.status === "live")) && (
                   <button
@@ -1837,23 +1876,25 @@ function InvitationProfile({
                   </form>
                 )}
                 <div className="profile-tools">
-                  <button
-                    className="text-button"
-                    disabled={busy}
-                    onClick={() =>
-                      run(async () => {
-                        const r = await api<{ registrationPath: string }>(
-                          base + "/rotate-link",
-                          "POST",
-                          {},
-                        );
-                        setLink(r.registrationPath);
-                      }, "Wygenerowano nowy link. Poprzedni przestał działać.")
-                    }
-                  >
-                    <LinkIcon size={15} />
-                    Wygeneruj nowy link dla rodzica
-                  </button>
+                  {!["unissued", "invited"].includes(i.status) && (
+                    <button
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() =>
+                        run(async () => {
+                          const r = await api<{ registrationPath: string }>(
+                            base + "/rotate-link",
+                            "POST",
+                            {},
+                          );
+                          setLink(r.registrationPath);
+                        }, "Wygenerowano nowy link. Poprzedni przestał działać.")
+                      }
+                    >
+                      <LinkIcon size={15} />
+                      Wygeneruj nowy link dla rodzica
+                    </button>
+                  )}
                   {!["cancelled"].includes(i.status) && (
                     <button
                       className="text-button danger-text"

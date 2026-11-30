@@ -1,3 +1,4 @@
+import { preparePrintBatch } from "./print-batch";
 import Fastify, { type FastifyRequest } from "fastify";
 import {
   createHash,
@@ -46,7 +47,7 @@ const eventSchema = z
     startsAt: z.string().datetime(),
     endsAt: z.string().datetime(),
     status: z.enum(["draft", "open", "live", "closed"]).default("draft"),
-    capacity: z.number().int().min(1).max(5000),
+    capacity: z.number().int().min(1).max(5000).nullable(),
   })
   .refine((v) => v.endsAt > v.startsAt, {
     message: "Koniec wydarzenia musi być późniejszy niż początek.",
@@ -266,6 +267,8 @@ export function createApp(
     const p = req.params as { eventId: string; id: string; token: string };
     tokenSchema.parse(p.token);
     const row = await inviteById(p.eventId, p.id);
+    if (row.value.status === "unissued")
+      return fail(404, "Zaproszenie nie zostało wydane.");
     if (!safeEqual(row.value.registrationHash, hash(p.token)))
       return fail(404, "Link jest nieprawidłowy lub został zastąpiony nowym.");
     if (row.value.expiresAt < now())
@@ -419,6 +422,60 @@ export function createApp(
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   });
+  app.post("/api/events/:eventId/print-batches", async (req) => {
+    const { eventId } = req.params as { eventId: string };
+    const u = await authorize(req, eventId, true);
+    const event = (await eventById(eventId)).value;
+    if (event.status === "closed")
+      return fail(400, "Wydarzenie zostało zakończone.");
+    const { batchId, count } = z
+      .object({ batchId: uuid, count: z.number().int().min(1).max(99) })
+      .parse(req.body);
+    return preparePrintBatch(store, event, u.email, batchId, count);
+  });
+  app.post("/api/events/:eventId/invitations/:id/issue", async (req) => {
+    const { eventId, id } = req.params as { eventId: string; id: string };
+    const u = await authorize(req, eventId, true);
+    const event = (await eventById(eventId)).value;
+    if (event.status === "closed")
+      return fail(400, "Wydarzenie zostało zakończone.");
+    const data = z
+      .object({
+        phone,
+        maxChildren: z.number().int().min(1).max(10),
+        version: z.string().min(1),
+      })
+      .parse(req.body);
+    const r = await inviteById(eventId, id);
+    if (!["unissued", "invited"].includes(r.value.status))
+      return fail(
+        409,
+        "Parametry wydania można zmienić przed zgłoszeniem rodziny.",
+      );
+    if (data.version !== r.version)
+      throw new Conflict("Odśwież profil przed wydaniem zaproszenia.");
+    const raw = token();
+    await auditWrite(
+      eventId,
+      "invite_" + id,
+      {
+        ...r.value,
+        phone: data.phone,
+        maxChildren: data.maxChildren,
+        status: "invited",
+        expiresAt: event.endsAt,
+        registrationHash: hash(raw),
+        updatedAt: now(),
+      },
+      r,
+      u.email,
+      r.value.status === "unissued"
+        ? "Wydano zaproszenie"
+        : "Zmieniono parametry wydania i link",
+      id,
+    );
+    return { registrationPath: "/r/" + eventId + "/" + id + "/" + raw };
+  });
   app.post("/api/events/:eventId/invitations", async (req) => {
     const { eventId } = req.params as { eventId: string };
     const u = await authorize(req, eventId, true);
@@ -480,7 +537,8 @@ export function createApp(
       invitation: view(await inviteById(eventId, id)),
       history: (await store.list<Audit>(eventId, "audit_"))
         .map((r) => r.value)
-        .filter((a) => a.invitationId === id)
+        .filter((a) => a.invitationId === id || a.invitationIds?.includes(id))
+        .map(({ invitationIds, ...entry }) => entry)
         .sort((a, b) => b.at.localeCompare(a.at)),
     };
   });
@@ -500,6 +558,8 @@ export function createApp(
         "Obsługa może poprawiać zaakceptowane zaproszenia podczas wydarzenia.",
       );
     const data = editSchema.parse(req.body);
+    if (r.value.status === "unissued")
+      return fail(409, "Najpierw wydaj zaproszenie.");
     if (data.version !== r.version)
       throw new Conflict(
         "Profil został zmieniony. Odśwież dane przed zapisem.",
@@ -615,6 +675,8 @@ export function createApp(
     if (event.status === "closed")
       return fail(400, "Wydarzenie zostało zakończone.");
     const raw = token();
+    if (r.value.status === "unissued")
+      return fail(409, "Najpierw wydaj zaproszenie.");
     await auditWrite(
       eventId,
       "invite_" + id,
