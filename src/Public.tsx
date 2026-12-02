@@ -8,7 +8,7 @@ import {
   Clock3,
   Heart,
 } from "lucide-react";
-import { api, date, time } from "./api";
+import { api, ApiError, date, time } from "./api";
 import { ErrorBox, FamilyFields, QR, Spinner, type Family } from "./components";
 import type { Event, InvitationView, Settings } from "../shared/types";
 type Registration = {
@@ -102,7 +102,9 @@ export function Privacy() {
         <h2>Jakie dane zapisujemy?</h2>
         <p>
           Imiona i nazwiska dzieci oraz jednego lub dwóch rodziców, kontaktowy
-          numer telefonu, adres e-mail i opcjonalny drugi numer telefonu.
+          numer telefonu, adres e-mail i opcjonalny drugi numer telefonu. Przy
+          zapisach z listy organizatora przetwarzamy również podany adres
+          zamieszkania i informację o miejscu na liście głównej lub rezerwowej.
           Zapisujemy też status zgłoszenia, wejścia i wyjścia oraz historię
           zmian z informacją o osobie, która je wykonała.
         </p>
@@ -169,6 +171,8 @@ export function RegistrationPage({ path }: { path: string }) {
           email: result.invitation.email,
         });
     } catch (e) {
+      if (e instanceof ApiError && [404, 410].includes(e.status))
+        setData(undefined);
       setError((e as Error).message);
     }
   }
@@ -176,10 +180,14 @@ export function RegistrationPage({ path }: { path: string }) {
     load(true);
   }, [path]);
   useEffect(() => {
-    if (data?.invitation.status !== "pending") return;
+    if (
+      data?.invitation.status !== "pending" &&
+      data?.invitation.place !== "reserve"
+    )
+      return;
     const t = setInterval(() => load(), 20000);
     return () => clearInterval(t);
-  }, [data?.invitation.status]);
+  }, [data?.invitation.status, data?.invitation.place]);
   const status = data?.invitation.status;
   const canEdit = status === "invited" || status === "rejected";
   return (
@@ -206,13 +214,19 @@ export function RegistrationPage({ path }: { path: string }) {
             </span>
           </div>
         )}
+        {data?.invitation.place === "reserve" && (
+          <div className="warning-box">
+            <strong>Lista rezerwowa.</strong> Organizator potwierdzi miejsce,
+            gdy się zwolni.
+          </div>
+        )}
         <ErrorBox message={error} />
         {!data && !error && <Spinner />}
         {data && canEdit && (
           <>
             <div className="info-box">
-              Uzupełnij dane rodziny. Organizator sprawdzi zgłoszenie, a po
-              akceptacji w tym miejscu pojawi się kod QR.
+              Uzupełnij dane rodziny. Kod QR pojawi się po akceptacji zgłoszenia
+              i przydzieleniu miejsca na liście głównej.
             </div>
             {status === "rejected" && (
               <div className="warning-box">
@@ -278,15 +292,15 @@ export function RegistrationPage({ path }: { path: string }) {
             </div>
             <h2>Zgłoszenie dotarło!</h2>
             <p>
-              Organizator sprawdzi dane Twojej rodziny. Zachowaj ten link — po
-              akceptacji pojawi się tutaj zaproszenie z kodem QR.
+              Organizator sprawdzi dane Twojej rodziny. Zachowaj ten link, aby
+              sprawdzić status zgłoszenia i przydział miejsca.
             </p>
             <button className="button secondary" onClick={() => load()}>
               Sprawdź status
             </button>
           </div>
         )}
-        {status === "approved" && data && (
+        {status === "approved" && data?.invitation.qrCode && (
           <div className="status-panel approved-panel">
             <div className="status-symbol">
               <Check size={35} />

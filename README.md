@@ -79,6 +79,7 @@ Azure wystawia i odnawia certyfikat TLS. Workflow aplikacji używa adresu techni
 3. Ustaw wydarzenie na Zapisy otwarte.
 4. W Nowe zaproszenie wybierz Link dla rodzica (telefon i limit dzieci) albo Wpisz dane rodziny (rodzice, dzieci, e-mail i telefony). Wpisane przez organizatora dane zapisują się jako Do weryfikacji; przycisk Otwórz profil zaproszenia prowadzi do akceptacji. Link pozostaje dostępny w obu wariantach.
    Papierowe zaproszenia można przygotować wcześniej w **Zaproszenia → Przygotuj kody QR**. Przy odbiorze otwórz **Obsługa wejścia → Uruchom skaner**, zeskanuj kartę i podaj telefon oraz liczbę dzieci. Wybierz **Wydaj i przygotuj link**, następnie **Kopiuj** lub **Otwórz SMS do rodzica**. Parametry można poprawić do chwili zgłoszenia rodziny. Po zmianie przekaż nowy link. Wydrukowany kod pozostaje ważny.
+   W filtrze **Lista rezerwowa** otwórz profil dziecka. Gdy rodzina z listy głównej potwierdzi rezygnację lub obsługa potwierdzi nieobecność, administrator wskazuje zwalniane miejsce i zatwierdza przeniesienie. Oba profile zachowują własne kody i historię.
 5. Zweryfikuj zgłoszenia. Po akceptacji rodzic zobaczy QR pod swoim linkiem.
 6. Przed wydarzeniem wybierz W trakcie. Na tablecie otwórz Obsługa wejścia.
 7. Zeskanuj QR lub wpisz nazwisko. Sprawdź dane, w razie potrzeby edytuj z powodem i potwierdź każde dziecko osobno.

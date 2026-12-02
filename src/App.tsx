@@ -43,7 +43,14 @@ import type {
   Settings,
   Staff,
 } from "../shared/types";
-import { eventStatusLabels, roleLabels } from "../shared/types";
+import { PlaceControls } from "./PlaceControls";
+import {
+  eventStatusLabels,
+  roleLabels,
+  placeLabels,
+  holdsPlace,
+  onMainList,
+} from "../shared/types";
 import { api, ApiError, date, normalize, time } from "./api";
 import {
   Badge,
@@ -70,12 +77,32 @@ type Page =
 type InvitationSummary = Omit<InvitationView, "qrToken">;
 const inside = (i: InvitationSummary) =>
   i.children.filter((c) => c.checkedInAt && !c.checkedOutAt).length;
+function matchesFilter(i: InvitationSummary, filter: string) {
+  switch (filter) {
+    case "all":
+      return true;
+    case "inside":
+      return inside(i) > 0;
+    case "main":
+      return onMainList(i);
+    case "reserve":
+      return i.place === "reserve" && i.status !== "cancelled";
+    case "released":
+      return i.place === "released";
+    case "missingPhone":
+      return !!i.rosterNumber && !i.phone;
+    default:
+      return i.status === filter;
+  }
+}
 const fullName = (i: InvitationSummary) =>
   i.parents.length
     ? i.parents.map((p) => p.firstName + " " + p.lastName).join(" i ")
-    : i.printRef
-      ? "Zaproszenie " + i.printRef
-      : "Oczekujemy na dane rodziny";
+    : i.children.length
+      ? i.children.map((c) => c.firstName + " " + c.lastName).join(", ")
+      : i.printRef
+        ? "Zaproszenie " + i.printRef
+        : "Oczekujemy na dane rodziny";
 const initialFamily = (i: InvitationView): Family => ({
   parents: i.parents.length ? i.parents : [{ firstName: "", lastName: "" }],
   children: i.children.length
@@ -246,27 +273,33 @@ function Workspace({
   };
   const results = useMemo(() => {
     const q = normalize(query.trim());
-    return invitations.filter(
-      (i) =>
-        (filter === "all" ||
-          (filter === "inside" ? inside(i) > 0 : i.status === filter)) &&
-        (!q ||
-          normalize(
-            [...i.parents, ...i.children]
-              .map((p) => p.firstName + " " + p.lastName)
-              .join(" ") +
-              " " +
-              i.phone +
-              " " +
-              i.email +
-              " " +
-              (i.printRef || ""),
-          ).includes(q)),
-    );
+    return invitations
+      .filter(
+        (i) =>
+          matchesFilter(i, filter) &&
+          (!q ||
+            normalize(
+              [...i.parents, ...i.children]
+                .map((p) => p.firstName + " " + p.lastName)
+                .join(" ") +
+                " " +
+                i.phone +
+                " " +
+                i.email +
+                " " +
+                (i.printRef || ""),
+            ).includes(q)),
+      )
+      .sort(
+        (a, b) => (a.rosterNumber ?? Infinity) - (b.rosterNumber ?? Infinity),
+      );
   }, [invitations, query, filter]);
   const stats = {
+    reserve: invitations.filter(
+      (i) => i.place === "reserve" && i.status !== "cancelled",
+    ).length,
     children: invitations
-      .filter((i) => i.status === "approved")
+      .filter(onMainList)
       .reduce((sum, i) => sum + i.children.length, 0),
     inside: invitations.reduce((sum, i) => sum + inside(i), 0),
     arrived: invitations.reduce(
@@ -277,7 +310,7 @@ function Workspace({
       0,
     ),
     waiting: invitations
-      .filter((i) => i.status === "approved")
+      .filter(onMainList)
       .reduce(
         (sum, i) => sum + i.children.filter((c) => !c.everCheckedIn).length,
         0,
@@ -603,14 +636,9 @@ function Workspace({
                       </section>
                       <div className="stats-grid">
                         <Stat
-                          title="Zapisane dzieci"
+                          title="Dzieci na liście głównej"
                           value={stats.children}
-                          detail={
-                            "w " +
-                            invitations.filter((i) => i.status === "approved")
-                              .length +
-                            " zaakceptowanych zaproszeniach"
-                          }
+                          detail={"Lista rezerwowa: " + stats.reserve}
                           icon={Users}
                           color="green"
                         />
@@ -876,6 +904,10 @@ function Workspace({
                         >
                           {[
                             ["all", "Wszystkie"],
+                            ["main", "Lista główna"],
+                            ["reserve", "Lista rezerwowa"],
+                            ["released", "Miejsca zwolnione"],
+                            ["missingPhone", "Telefon do sprawdzenia"],
                             ["unissued", "Do wydania"],
                             ["pending", "Do weryfikacji"],
                             ["approved", "Zaakceptowane"],
@@ -936,7 +968,11 @@ function Workspace({
                                       >
                                         {fullName(i)}
                                       </button>
-                                      <small>{i.phone}</small>
+                                      <small>
+                                        {[i.phone, i.printRef]
+                                          .filter(Boolean)
+                                          .join(" · ")}
+                                      </small>
                                     </td>
                                     <td>
                                       <strong>
@@ -945,7 +981,8 @@ function Workspace({
                                           .join(", ") || "—"}
                                       </strong>
                                       <small>
-                                        {i.status === "unissued"
+                                        {i.status === "unissued" &&
+                                        !i.rosterNumber
                                           ? "Do ustalenia przy odbiorze"
                                           : i.children.length +
                                             " / " +
@@ -955,6 +992,18 @@ function Workspace({
                                     </td>
                                     <td>
                                       <Badge status={i.status} />
+                                      {i.place && (
+                                        <span
+                                          className={
+                                            "badge " +
+                                            (i.place === "reserve"
+                                              ? "pending"
+                                              : "invited")
+                                          }
+                                        >
+                                          {placeLabels[i.place]}
+                                        </span>
+                                      )}
                                     </td>
                                     <td>
                                       {inside(i) > 0 ? (
@@ -1060,7 +1109,9 @@ function Workspace({
       {profile && event && (
         <Modal title="Profil zaproszenia" close={closeProfile} wide>
           <InvitationProfile
+            key={profile.invitation.id}
             profile={profile}
+            invitations={invitations}
             event={event}
             manage={canManage}
             online={online}
@@ -1462,6 +1513,7 @@ function EventEditor({
 }
 function InvitationProfile({
   profile,
+  invitations,
   event,
   manage,
   online,
@@ -1469,6 +1521,7 @@ function InvitationProfile({
   notify,
 }: {
   profile: Profile;
+  invitations: InvitationSummary[];
   event: Event;
   manage: boolean;
   online: boolean;
@@ -1517,11 +1570,24 @@ function InvitationProfile({
           <h2>
             {i.parents[0]?.lastName
               ? "Rodzina · " + i.parents[0].lastName
-              : i.phone || i.printRef}
+              : i.children.length
+                ? fullName(i)
+                : i.phone || i.printRef}
           </h2>
           <Badge status={i.status} />
+          {i.place && (
+            <span
+              className={
+                "badge " + (i.place === "reserve" ? "pending" : "invited")
+              }
+            >
+              {placeLabels[i.place]}
+            </span>
+          )}
         </div>
-        <span className="profile-id">#{i.id.slice(0, 8).toUpperCase()}</span>
+        <span className="profile-id">
+          {i.printRef || "#" + i.id.slice(0, 8).toUpperCase()}
+        </span>
       </div>
       <div className="profile-tabs">
         <button
@@ -1559,9 +1625,18 @@ function InvitationProfile({
         {tab === "profile" &&
           manage &&
           event.status !== "closed" &&
+          i.place !== "released" &&
           ["unissued", "invited"].includes(i.status) && (
-            <IssueForm key={i.id} invitation={i} onChange={onChange} />
+            <IssueForm invitation={i} onChange={onChange} />
           )}
+        {tab === "profile" && manage && event.status !== "closed" && (
+          <PlaceControls
+            invitation={i}
+            invitations={invitations}
+            run={run}
+            disabled={busy || !online}
+          />
+        )}
         {tab === "history" ? (
           <div className="timeline">
             {profile.history.map((a) => (
@@ -1717,6 +1792,7 @@ function InvitationProfile({
                     disabled={
                       busy ||
                       !online ||
+                      !holdsPlace(i) ||
                       i.status !== "approved" ||
                       event.status !== "live"
                     }
@@ -1758,6 +1834,12 @@ function InvitationProfile({
               <ShieldCheck size={17} />
             </div>
             <div className="contact-panel">
+              {i.address && (
+                <div className="parent-line">
+                  <span className="contact-label">ADRES ZAMIESZKANIA</span>
+                  <strong>{i.address}</strong>
+                </div>
+              )}
               {i.parents.map((p, n) => (
                 <div className="parent-line" key={n}>
                   <span className="contact-label">RODZIC {n + 1}</span>
@@ -1767,10 +1849,14 @@ function InvitationProfile({
                 </div>
               ))}
               <div className="contact-links">
-                <a href={"tel:" + i.phone}>
-                  <Phone size={16} />
-                  {i.phone}
-                </a>
+                {!i.phone && i.rosterNumber ? (
+                  <span>Telefon do sprawdzenia przy wydaniu zaproszenia</span>
+                ) : (
+                  <a href={"tel:" + i.phone}>
+                    <Phone size={16} />
+                    {i.phone}
+                  </a>
+                )}
                 {i.secondPhone && (
                   <a href={"tel:" + i.secondPhone}>
                     <Phone size={16} />
@@ -1876,25 +1962,26 @@ function InvitationProfile({
                   </form>
                 )}
                 <div className="profile-tools">
-                  {!["unissued", "invited"].includes(i.status) && (
-                    <button
-                      className="text-button"
-                      disabled={busy}
-                      onClick={() =>
-                        run(async () => {
-                          const r = await api<{ registrationPath: string }>(
-                            base + "/rotate-link",
-                            "POST",
-                            {},
-                          );
-                          setLink(r.registrationPath);
-                        }, "Wygenerowano nowy link. Poprzedni przestał działać.")
-                      }
-                    >
-                      <LinkIcon size={15} />
-                      Wygeneruj nowy link dla rodzica
-                    </button>
-                  )}
+                  {i.place !== "released" &&
+                    !["unissued", "invited"].includes(i.status) && (
+                      <button
+                        className="text-button"
+                        disabled={busy}
+                        onClick={() =>
+                          run(async () => {
+                            const r = await api<{ registrationPath: string }>(
+                              base + "/rotate-link",
+                              "POST",
+                              {},
+                            );
+                            setLink(r.registrationPath);
+                          }, "Wygenerowano nowy link. Poprzedni przestał działać.")
+                        }
+                      >
+                        <LinkIcon size={15} />
+                        Wygeneruj nowy link dla rodzica
+                      </button>
+                    )}
                   {!["cancelled"].includes(i.status) && (
                     <button
                       className="text-button danger-text"
@@ -1915,6 +2002,9 @@ function InvitationProfile({
   );
 }
 const fieldNames: Record<string, string> = {
+  place: "Miejsce na liście",
+  address: "Adres zamieszkania",
+  rosterNumber: "Numer na liście",
   parents: "Rodzice",
   children: "Dzieci / obecność",
   phone: "Telefon",
@@ -1925,7 +2015,13 @@ const fieldNames: Record<string, string> = {
   maxChildren: "Limit dzieci",
   expiresAt: "Ważność linku",
 };
-function showValue(v: unknown): string {
+function showValue(v: unknown, field: string): string {
+  if (
+    field === "place" &&
+    typeof v === "string" &&
+    Object.hasOwn(placeLabels, v)
+  )
+    return placeLabels[v as keyof typeof placeLabels];
   if (v === null || v === undefined || v === "") return "—";
   if (Array.isArray(v))
     return (
@@ -1982,8 +2078,8 @@ function AuditItem({ audit: a }: { audit: Audit }) {
             .map((c) => (
               <div className="audit-change" key={c.field}>
                 <b>{fieldNames[c.field]}</b>
-                <span className="before">{showValue(c.before)}</span>
-                <span>→ {showValue(c.after)}</span>
+                <span className="before">{showValue(c.before, c.field)}</span>
+                <span>→ {showValue(c.after, c.field)}</span>
               </div>
             ))}
         </details>

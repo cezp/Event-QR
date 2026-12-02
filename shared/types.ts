@@ -34,7 +34,48 @@ export interface Child {
   checkedOutAt?: string;
   everCheckedIn?: boolean;
 }
+export type Place = "main" | "reserve" | "released";
+export const placeLabels: Record<Place, string> = {
+  main: "Lista główna",
+  reserve: "Lista rezerwowa",
+  released: "Miejsce zwolnione",
+};
+export function holdsPlace(invitation: Pick<Invitation, "place">) {
+  return !invitation.place || invitation.place === "main";
+}
+export function onMainList(i: Pick<Invitation, "place" | "status">) {
+  return (
+    holdsPlace(i) &&
+    i.status !== "cancelled" &&
+    (i.place === "main" || i.status === "approved")
+  );
+}
+type SinglePlace = Pick<
+  Invitation,
+  "place" | "children" | "maxChildren" | "pastAdmissions" | "status"
+>;
+export function canReleasePlace(invitation: SinglePlace) {
+  return (
+    (onMainList(invitation) ||
+      (invitation.place === "main" && invitation.status === "cancelled")) &&
+    canMovePlace(invitation)
+  );
+}
+export function canMovePlace(invitation: SinglePlace) {
+  return (
+    holdsPlace(invitation) &&
+    invitation.maxChildren === 1 &&
+    invitation.children.length === 1 &&
+    !invitation.pastAdmissions &&
+    !invitation.children.some(
+      (child) => child.everCheckedIn || child.checkedInAt || child.checkedOutAt,
+    )
+  );
+}
 export interface Invitation {
+  place?: Place;
+  rosterNumber?: number;
+  address?: string;
   printRef?: string;
   id: string;
   eventId: string;

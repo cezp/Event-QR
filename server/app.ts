@@ -1,3 +1,9 @@
+import {
+  canReleasePlace,
+  canMovePlace,
+  holdsPlace,
+  type Place,
+} from "../shared/types";
 import { preparePrintBatch } from "./print-batch";
 import Fastify, { type FastifyRequest } from "fastify";
 import {
@@ -276,6 +282,11 @@ export function createApp(
     const event = await eventById(p.eventId);
     if (event.value.status === "closed" || event.value.status === "draft")
       return fail(410, "Zapisy na to wydarzenie są zamknięte.");
+    if (row.value.place === "released")
+      return fail(
+        410,
+        "Miejsce na wydarzeniu zostało zwolnione. Skontaktuj się z organizatorem.",
+      );
     if (row.value.status === "cancelled")
       return fail(410, "Zaproszenie zostało anulowane.");
     return { row, event: event.value };
@@ -417,7 +428,7 @@ export function createApp(
     await eventById(eventId);
     return (await store.list<Invitation>(eventId, "invite_"))
       .map((r) => {
-        const { qrToken, ...summary } = view(r);
+        const { qrToken, address, ...summary } = view(r);
         return summary;
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -447,6 +458,13 @@ export function createApp(
       })
       .parse(req.body);
     const r = await inviteById(eventId, id);
+    if (r.value.place === "released")
+      return fail(409, "Miejsce tego dziecka zostało zwolnione.");
+    if ((r.value.rosterNumber || r.value.place) && data.maxChildren !== 1)
+      return fail(
+        400,
+        "Jedno zaproszenie z listy jest przeznaczone dla jednego dziecka.",
+      );
     if (!["unissued", "invited"].includes(r.value.status))
       return fail(
         409,
@@ -705,6 +723,102 @@ export function createApp(
       return fail(404, "Nieprawidłowy kod QR.");
     return { id: r.value.id };
   });
+  app.post("/api/events/:eventId/invitations/:id/place", async (req) => {
+    const { eventId, id } = req.params as { eventId: string; id: string };
+    const actor = (await authorize(req, eventId, true)).email;
+    if ((await eventById(eventId)).value.status === "closed")
+      return fail(400, "Wydarzenie zostało zakończone.");
+    const data = z
+      .discriminatedUnion("action", [
+        z.object({ action: z.literal("reserve"), version: z.string().min(1) }),
+        z.object({
+          action: z.literal("promote"),
+          version: z.string().min(1),
+          fromId: uuid,
+          fromVersion: z.string().min(1),
+        }),
+      ])
+      .parse(req.body);
+    const row = await inviteById(eventId, id);
+    if (row.version !== data.version)
+      throw new Conflict("Odśwież profil i sprawdź status miejsca.");
+    if (row.value.status === "cancelled")
+      return fail(409, "Zaproszenie zostało anulowane.");
+    const at = now();
+    if (data.action === "reserve") {
+      if (!canMovePlace(row.value))
+        return fail(
+          409,
+          "Na rezerwę można przenieść jedno dziecko, które jeszcze nie weszło.",
+        );
+      await auditWrite(
+        eventId,
+        "invite_" + id,
+        { ...row.value, place: "reserve", updatedAt: at },
+        row,
+        actor,
+        "Wpisano na listę rezerwową",
+        id,
+      );
+    } else {
+      if (
+        row.value.place !== "reserve" ||
+        row.value.children.length !== 1 ||
+        row.value.maxChildren !== 1
+      )
+        return fail(
+          409,
+          "Wybierz zaproszenie jednego dziecka z listy rezerwowej.",
+        );
+      const from = await inviteById(eventId, data.fromId);
+      if (from.version !== data.fromVersion || !canReleasePlace(from.value))
+        throw new Conflict(
+          "To miejsce jest już zajęte lub zostało zmienione. Odśwież listę.",
+        );
+      const audit = (
+        i: Invitation,
+        next: Place,
+        action: string,
+        other: Invitation,
+      ) => {
+        const a: Audit = {
+          id: randomUUID(),
+          at,
+          actor,
+          action,
+          invitationId: i.id,
+          reason: "Powiązane zaproszenie: " + (other.printRef || other.id),
+          changes: [{ field: "place", before: i.place || "main", after: next }],
+        };
+        return { key: "audit_" + at + "_" + a.id, create: true, value: a };
+      };
+      await store.commit(eventId, [
+        {
+          key: "invite_" + id,
+          version: row.version,
+          value: { ...row.value, place: "main", updatedAt: at },
+        },
+        {
+          key: "invite_" + from.value.id,
+          version: from.version,
+          value: { ...from.value, place: "released", updatedAt: at },
+        },
+        audit(
+          row.value,
+          "main",
+          "Przeniesiono z rezerwy na listę główną",
+          from.value,
+        ),
+        audit(
+          from.value,
+          "released",
+          "Zwolniono miejsce dla dziecka z rezerwy",
+          row.value,
+        ),
+      ]);
+    }
+    return view(await inviteById(eventId, id));
+  });
   app.post("/api/events/:eventId/invitations/:id/attendance", async (req) => {
     const { eventId, id } = req.params as { eventId: string; id: string };
     const u = await authorize(req, eventId);
@@ -718,6 +832,8 @@ export function createApp(
     if ((await eventById(eventId)).value.status !== "live")
       return fail(400, "Włącz status „W trakcie”, aby potwierdzać wejścia.");
     const r = await inviteById(eventId, id);
+    if (data.direction === "in" && !holdsPlace(r.value))
+      return fail(409, "Przyjęcie dziecka wymaga miejsca na liście głównej.");
     if (r.value.status !== "approved")
       return fail(
         400,
@@ -790,10 +906,11 @@ export function createApp(
           lastName: c.lastName,
         })),
         maxChildren: i.maxChildren,
+        place: i.place,
         status: i.status,
         version: row.version,
         qrCode:
-          i.status === "approved"
+          i.status === "approved" && holdsPlace(i)
             ? ["SS1", i.eventId, i.id, i.qrToken].join(".")
             : undefined,
       },

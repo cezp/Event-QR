@@ -868,3 +868,154 @@ it("prepares one batch on retry and permits only managers to issue a card", asyn
     ).statusCode,
   ).toBe(200);
 });
+
+describe("waiting list", () => {
+  it("keeps verification separate from the seat, prevents check-in, and exchanges exactly one seat", async () => {
+    const donor = await approve();
+    const standby = await approve();
+    const waiting = await request("POST", standby.base + "/place", {
+      action: "reserve",
+      version: standby.invitation.version,
+    });
+    expect(waiting.statusCode).toBe(200);
+    const held = waiting.json() as InvitationView;
+    expect(held.status).toBe("approved");
+    expect(
+      (await request("GET", standby.path)).json().invitation.qrCode,
+    ).toBeUndefined();
+    const input = {
+      childId: held.children[0].id,
+      direction: "in",
+      version: held.version,
+    };
+    expect(
+      (await request("POST", standby.base + "/attendance", input)).statusCode,
+    ).toBe(409);
+    const swap = {
+      action: "promote",
+      version: held.version,
+      fromId: donor.invitation.id,
+      fromVersion: donor.invitation.version,
+    };
+    expect(
+      (
+        await request(
+          "POST",
+          standby.base + "/place",
+          swap,
+          "crew@example.test",
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await request("POST", standby.base + "/place", {
+          ...swap,
+          fromVersion: "stale",
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await request(
+          "POST",
+          standby.base + "/place",
+          swap,
+          "manager@example.test",
+        )
+      ).statusCode,
+    ).toBe(200);
+    const promoted = (await request("GET", standby.base)).json() as Profile;
+    const released = (await request("GET", donor.base)).json() as Profile;
+    expect(promoted.invitation.place).toBe("main");
+    expect(promoted.invitation.qrToken).toBe(standby.invitation.qrToken);
+    expect(released.invitation.place).toBe("released");
+    expect(released.history[0].actor).toBe("manager@example.test");
+    expect((await request("GET", donor.path)).statusCode).toBe(410);
+    expect(
+      (await request("GET", standby.path)).json().invitation.qrCode,
+    ).toBeTruthy();
+    expect(
+      (
+        await request("POST", donor.base + "/attendance", {
+          ...input,
+          childId: donor.invitation.children[0].id,
+          version: released.invitation.version,
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (await request("POST", standby.base + "/place", swap)).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await request(
+          "POST",
+          standby.base + "/attendance",
+          { ...input, version: promoted.invitation.version },
+          "crew@example.test",
+        )
+      ).statusCode,
+    ).toBe(200);
+    const inside = (await request("GET", standby.base)).json().invitation;
+    expect(
+      (
+        await request("POST", standby.base + "/place", {
+          action: "reserve",
+          version: inside.version,
+        })
+      ).statusCode,
+    ).toBe(409);
+  });
+  it("issues preassigned cards for exactly one child and keeps the address private", async () => {
+    const base = "/api/events/" + event.id;
+    const cards = (
+      await request("POST", base + "/print-batches", {
+        batchId: randomUUID(),
+        count: 1,
+      })
+    ).json();
+    const row = (await store.get<InvitationView>(
+      event.id,
+      "invite_" + cards[0].id,
+    ))!;
+    await store.commit(event.id, [
+      {
+        key: "invite_" + cards[0].id,
+        version: row.version,
+        value: {
+          ...row.value,
+          rosterNumber: 1,
+          place: "reserve",
+          maxChildren: 1,
+          address: "Adres przykładowy",
+          children: [
+            { id: randomUUID(), firstName: "Jan", lastName: "Testowy" },
+          ],
+        },
+      },
+    ]);
+    const profile = base + "/invitations/" + cards[0].id;
+    const i = (await request("GET", profile)).json().invitation;
+    const issue = {
+      phone: parentData.phone,
+      maxChildren: 1,
+      version: i.version,
+    };
+    expect(
+      (await request("POST", profile + "/issue", { ...issue, maxChildren: 2 }))
+        .statusCode,
+    ).toBe(400);
+    const path = (await request("POST", profile + "/issue", issue)).json()
+      .registrationPath;
+    const pub = (
+      await request("GET", "/api/public/registration/" + path.slice(3))
+    ).json().invitation;
+    expect(pub.place).toBe("reserve");
+    expect(pub.children).toHaveLength(1);
+    expect(pub.address).toBeUndefined();
+    expect(
+      (await request("GET", base + "/invitations")).json()[0].address,
+    ).toBeUndefined();
+  });
+});

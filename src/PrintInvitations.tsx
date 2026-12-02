@@ -141,7 +141,8 @@ export function IssueForm({
             type="number"
             required
             min={1}
-            max={10}
+            max={i.rosterNumber || i.place ? 1 : 10}
+            readOnly={!!(i.rosterNumber || i.place)}
             value={limit}
             onChange={(e) => {
               setLimit(Number(e.target.value));
